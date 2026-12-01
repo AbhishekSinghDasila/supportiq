@@ -1,6 +1,6 @@
 # SupportIQ: AI-assisted customer support platform
 
-[![CI](https://img.shields.io/badge/CI-GitHub_Actions-2088FF?logo=githubactions&logoColor=white)](.github/workflows/ci.yml)
+[![CI](https://github.com/AbhishekSinghDasila/supportiq/actions/workflows/ci.yml/badge.svg)](https://github.com/AbhishekSinghDasila/supportiq/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.165%2B-009688?logo=fastapi&logoColor=white)
 ![LLM](https://img.shields.io/badge/LLM-Claude-D97757)
