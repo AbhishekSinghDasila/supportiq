@@ -1,0 +1,186 @@
+# SupportIQ on Kubernetes. Postgres and Redis are expected as managed services
+# (e.g. RDS/Cloud SQL + ElastiCache/Memorystore); connection strings come from the Secret.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: supportiq
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: supportiq-config, namespace: supportiq}
+data:
+  SUPPORTIQ_ENV: prod
+  SUPPORTIQ_RUN_EMBEDDED_WORKER: "false"
+  SUPPORTIQ_LLM_PROVIDER: anthropic
+  SUPPORTIQ_LLM_MODEL: claude-opus-5-5
+  SUPPORTIQ_WORKER_CONCURRENCY: "8"
+  SUPPORTIQ_CORS_ORIGINS: '["https://support.example.com"]'
+---
+# Populated by External Secrets Operator from the cloud secret manager — never committed.
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata: {name: supportiq-secrets, namespace: supportiq}
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {name: cloud-secrets, kind: ClusterSecretStore}
+  target: {name: supportiq-secrets}
+  data:
+    - {secretKey: SUPPORTIQ_DATABASE_URL, remoteRef: {key: supportiq/database-url}}
+    - {secretKey: SUPPORTIQ_REDIS_URL, remoteRef: {key: supportiq/redis-url}}
+    - {secretKey: SUPPORTIQ_JWT_SECRET, remoteRef: {key: supportiq/jwt-secret}}
+    - {secretKey: ANTHROPIC_API_KEY, remoteRef: {key: supportiq/anthropic-api-key}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: supportiq-api, namespace: supportiq, labels: {app: supportiq-api}}
+spec:
+  replicas: 3
+  strategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+  selector: {matchLabels: {app: supportiq-api}}
+  template:
+    metadata:
+      labels: {app: supportiq-api}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "8000", prometheus.io/path: /metrics}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      topologySpreadConstraints:
+        - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway,
+           labelSelector: {matchLabels: {app: supportiq-api}}}
+      containers:
+        - name: api
+          image: ghcr.io/example/supportiq:1.0.0
+          ports: [{containerPort: 8000}]
+          envFrom: [{configMapRef: {name: supportiq-config}}]
+          env:
+            # The API tier never calls the LLM, so it does NOT get ANTHROPIC_API_KEY (least privilege).
+            - {name: SUPPORTIQ_DATABASE_URL, valueFrom: {secretKeyRef: {name: supportiq-secrets, key: SUPPORTIQ_DATABASE_URL}}}
+            - {name: SUPPORTIQ_REDIS_URL, valueFrom: {secretKeyRef: {name: supportiq-secrets, key: SUPPORTIQ_REDIS_URL}}}
+            - {name: SUPPORTIQ_JWT_SECRET, valueFrom: {secretKeyRef: {name: supportiq-secrets, key: SUPPORTIQ_JWT_SECRET}}}
+          resources:
+            requests: {cpu: 250m, memory: 256Mi}
+            limits: {memory: 512Mi}
+          readinessProbe: {httpGet: {path: /readyz, port: 8000}, periodSeconds: 5, failureThreshold: 3}
+          livenessProbe: {httpGet: {path: /healthz, port: 8000}, periodSeconds: 10, failureThreshold: 3}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: supportiq-worker, namespace: supportiq, labels: {app: supportiq-worker}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: supportiq-worker}}
+  template:
+    metadata:
+      labels: {app: supportiq-worker}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "9100"}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 120  # let in-flight LLM calls finish after SIGTERM
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: worker
+          image: ghcr.io/example/supportiq:1.0.0
+          command: ["python", "-m", "app.worker"]
+          envFrom:
+            - configMapRef: {name: supportiq-config}
+            - secretRef: {name: supportiq-secrets}
+          resources:
+            requests: {cpu: 250m, memory: 256Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: supportiq-api, namespace: supportiq}
+spec:
+  selector: {app: supportiq-api}
+  ports: [{port: 80, targetPort: 8000}]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: supportiq-api, namespace: supportiq}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: supportiq-api}
+  minReplicas: 3
+  maxReplicas: 30
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 65}}
+---
+# Workers scale on queue backlog, not CPU (they mostly wait on the LLM). Requires KEDA.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata: {name: supportiq-worker, namespace: supportiq}
+spec:
+  scaleTargetRef: {name: supportiq-worker}
+  minReplicaCount: 2
+  maxReplicaCount: 40
+  triggers:
+    - type: redis-streams
+      metadata:
+        stream: jobs
+        consumerGroup: workers
+        pendingEntriesCount: "20"
+      authenticationRef: {name: supportiq-redis-auth}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: supportiq-api, namespace: supportiq}
+spec:
+  minAvailable: 2
+  selector: {matchLabels: {app: supportiq-api}}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: supportiq
+  namespace: supportiq
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+    nginx.ingress.kubernetes.io/proxy-body-size: 64k
+    nginx.ingress.kubernetes.io/limit-rps: "50"
+spec:
+  ingressClassName: nginx
+  tls: [{hosts: [support.example.com], secretName: supportiq-tls}]
+  rules:
+    - host: support.example.com
+      http:
+        paths:
+          - {path: /, pathType: Prefix, backend: {service: {name: supportiq-api, port: {number: 80}}}}
+---
+# Default-deny, then allow only what each tier needs.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: default-deny, namespace: supportiq}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: api-ingress, namespace: supportiq}
+spec:
+  podSelector: {matchLabels: {app: supportiq-api}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}}]
+      ports: [{port: 8000}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: egress-data-and-llm, namespace: supportiq}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - ports: [{port: 5432}, {port: 6379}, {port: 53, protocol: UDP}]
+    - ports: [{port: 443}]  # LLM API (workers). Narrow with an egress gateway / FQDN policy in prod.

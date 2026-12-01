@@ -1,0 +1,59 @@
+# Production-like local stack: Postgres + Redis + API (2 replicas) + worker.
+# Usage: cp .env.example .env  (fill in secrets) && docker compose up --build
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: supportiq
+      POSTGRES_USER: supportiq
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U supportiq"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+
+  migrate:  # one-shot schema setup (replace with `alembic upgrade head` once migrations exist)
+    build: ./backend
+    env_file: .env
+    environment: &common_env
+      SUPPORTIQ_ENV: prod
+      SUPPORTIQ_DATABASE_URL: postgresql+psycopg://supportiq:${POSTGRES_PASSWORD}@postgres:5432/supportiq
+      SUPPORTIQ_REDIS_URL: redis://redis:6379/0
+      SUPPORTIQ_RUN_EMBEDDED_WORKER: "false"
+    command: ["python", "-c", "from app.core.config import get_settings as g; from app.infrastructure.db import make_engine, create_schema; create_schema(make_engine(g().database_url))"]
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  api:
+    build: ./backend
+    env_file: .env
+    environment: *common_env
+    ports: ["8000:8000"]
+    deploy: {replicas: 1}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+
+  worker:
+    build: ./backend
+    env_file: .env
+    environment:
+      <<: *common_env
+      SUPPORTIQ_LLM_PROVIDER: ${SUPPORTIQ_LLM_PROVIDER:-anthropic}
+    command: ["python", "-m", "app.worker"]
+    deploy: {replicas: 2}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+
+volumes:
+  pgdata:

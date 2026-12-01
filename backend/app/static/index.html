@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SupportIQ</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">Support<span>IQ</span></div>
+  <div id="whoami" class="whoami hidden">
+    <span id="role-badge" class="badge"></span>
+    <button id="logout" class="ghost">Sign out</button>
+  </div>
+</header>
+
+<main>
+  <!-- Auth -->
+  <section id="auth-view" class="card narrow">
+    <nav class="tabs" role="tablist">
+      <button data-tab="login" class="active">Sign in</button>
+      <button data-tab="register">New organization</button>
+      <button data-tab="signup">Customer sign-up</button>
+    </nav>
+    <form id="login-form" class="tab-pane" data-pane="login">
+      <label>Email<input name="email" type="email" required autocomplete="username"></label>
+      <label>Password<input name="password" type="password" required autocomplete="current-password"></label>
+      <button type="submit">Sign in</button>
+    </form>
+    <form id="register-form" class="tab-pane hidden" data-pane="register">
+      <label>Organization name<input name="org_name" required minlength="2"></label>
+      <label>Slug<input name="slug" required pattern="[a-z0-9][a-z0-9\-]{1,62}[a-z0-9]" placeholder="acme"></label>
+      <label>Admin email<input name="email" type="email" required></label>
+      <label>Password<input name="password" type="password" required minlength="12" autocomplete="new-password"></label>
+      <button type="submit">Create organization</button>
+    </form>
+    <form id="signup-form" class="tab-pane hidden" data-pane="signup">
+      <label>Organization slug<input name="tenant_slug" required></label>
+      <label>Email<input name="email" type="email" required></label>
+      <label>Password<input name="password" type="password" required minlength="12" autocomplete="new-password"></label>
+      <button type="submit">Sign up</button>
+    </form>
+    <p class="hint">Passwords: 12+ characters, mixing at least 3 of lowercase, uppercase, digits, symbols.</p>
+  </section>
+
+  <!-- App -->
+  <section id="app-view" class="hidden">
+    <div class="layout">
+      <aside class="card list-pane">
+        <div class="row between">
+          <h2>Tickets</h2>
+          <select id="status-filter" aria-label="Filter by status">
+            <option value="">All</option>
+            <option value="awaiting_review">Awaiting review</option>
+            <option value="needs_human">Needs human</option>
+            <option value="triaging">Triaging</option>
+            <option value="new">New</option>
+            <option value="resolved">Resolved</option>
+          </select>
+        </div>
+        <ul id="ticket-list" class="ticket-list"></ul>
+        <details class="new-ticket" open>
+          <summary>New ticket</summary>
+          <form id="ticket-form">
+            <input name="subject" placeholder="Subject" required minlength="3" maxlength="200">
+            <textarea name="body" rows="4" placeholder="Describe the problem…" required minlength="10"></textarea>
+            <button type="submit">Submit</button>
+          </form>
+        </details>
+      </aside>
+
+      <section class="card detail-pane" id="detail">
+        <p class="muted">Select a ticket.</p>
+      </section>
+    </div>
+
+    <div id="admin-tools" class="layout two hidden">
+      <section class="card">
+        <h2>Knowledge base</h2>
+        <form id="kb-form">
+          <input name="title" placeholder="Article title" required minlength="3">
+          <textarea name="body" rows="5" placeholder="Article body (used to ground AI replies)" required minlength="20"></textarea>
+          <button type="submit">Add article</button>
+        </form>
+        <ul id="kb-list" class="plain"></ul>
+      </section>
+      <section class="card">
+        <h2>Team</h2>
+        <form id="user-form">
+          <input name="email" type="email" placeholder="Email" required>
+          <input name="password" type="password" placeholder="Initial password" required minlength="12">
+          <select name="role"><option value="agent">Agent</option><option value="admin">Admin</option><option value="customer">Customer</option></select>
+          <button type="submit">Add user</button>
+        </form>
+        <ul id="user-list" class="plain"></ul>
+      </section>
+    </div>
+  </section>
+</main>
+<div id="toast" class="toast hidden" role="status"></div>
+</body>
+</html>
